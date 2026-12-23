@@ -805,56 +805,20 @@ public:
   _showsCompassView = YES;
   _showsAttributionButton = YES;
 
-  // setup logo
-  //
-  UIImage *logo = [UIImage mgl_resourceImageNamed:@"maplibre-logo-stroke-gray"];
-  _logoView = [[UIImageView alloc] initWithImage:logo];
-  _logoView.accessibilityTraits = UIAccessibilityTraitStaticText;
-  _logoView.accessibilityLabel = NSLocalizedStringWithDefaultValue(
-      @"LOGO_A11Y_LABEL", nil, nil, @"Mapbox", @"Accessibility label");
-  _logoView.translatesAutoresizingMaskIntoConstraints = NO;
-  [self addSubview:_logoView];
-  _logoView.hidden = !_showsLogoView;
+  // The ornaments themselves are created on first use, or on the first layout for those that are
+  // shown, so a map view that hides one never pays for creating it.
   _logoViewConstraints = [NSMutableArray array];
   _logoViewPosition = MLNOrnamentPositionBottomLeft;
   _logoViewMargins = MLNOrnamentDefaultPositionOffset;
 
-  // setup attribution
-  //
-  _attributionButton = [UIButton buttonWithType:UIButtonTypeInfoLight];
-  _attributionButton.accessibilityLabel = NSLocalizedStringWithDefaultValue(
-      @"INFO_A11Y_LABEL", nil, nil, @"About this map", @"Accessibility label");
-  _attributionButton.accessibilityHint = NSLocalizedStringWithDefaultValue(
-      @"INFO_A11Y_HINT", nil, nil, @"Shows credits, a feedback form, and more",
-      @"Accessibility hint");
-  [_attributionButton addTarget:self
-                         action:@selector(showAttribution:)
-               forControlEvents:UIControlEventTouchUpInside];
-  _attributionButton.translatesAutoresizingMaskIntoConstraints = NO;
-  [self addSubview:_attributionButton];
-  _attributionButton.hidden = !_showsAttributionButton;
   _attributionButtonConstraints = [NSMutableArray array];
-
-  UILongPressGestureRecognizer *attributionLongPress =
-      [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(showAttribution:)];
-  [_attributionButton addGestureRecognizer:attributionLongPress];
   _attributionButtonPosition = MLNOrnamentPositionBottomRight;
   _attributionButtonMargins = MLNOrnamentDefaultPositionOffset;
 
-  // setup compass
-  //
-  _compassView = [MLNCompassButton compassButtonWithMapView:self];
-  [self addSubview:_compassView];
-  _compassView.hidden = !_showsCompassView;
   _compassViewConstraints = [NSMutableArray array];
   _compassViewPosition = MLNOrnamentPositionTopRight;
   _compassViewMargins = MLNOrnamentDefaultPositionOffset;
 
-  // setup scale control
-  //
-  _scaleBar = [[MLNScaleBar alloc] init];
-  _scaleBar.translatesAutoresizingMaskIntoConstraints = NO;
-  [self addSubview:_scaleBar];
   _scaleBarConstraints = [NSMutableArray array];
   _scaleBarPosition = MLNOrnamentPositionTopLeft;
   _scaleBarMargins = MLNOrnamentDefaultPositionOffset;
@@ -1125,6 +1089,76 @@ public:
 
 // MARK: - Layout -
 
+// MARK: Ornaments
+
+- (UIImageView *)logoView {
+  if (!_logoView) {
+    UIImage *logo = [UIImage mgl_resourceImageNamed:@"maplibre-logo-stroke-gray"];
+    _logoView = [[UIImageView alloc] initWithImage:logo];
+    _logoView.accessibilityTraits = UIAccessibilityTraitStaticText;
+    _logoView.accessibilityLabel = NSLocalizedStringWithDefaultValue(
+        @"LOGO_A11Y_LABEL", nil, nil, @"Mapbox", @"Accessibility label");
+    _logoView.translatesAutoresizingMaskIntoConstraints = NO;
+    _logoView.hidden = !_showsLogoView;
+    [self addSubview:_logoView];
+    [self installLogoViewConstraints];
+  }
+  return _logoView;
+}
+
+- (UIButton *)attributionButton {
+  if (!_attributionButton) {
+    _attributionButton = [UIButton buttonWithType:UIButtonTypeInfoLight];
+    _attributionButton.accessibilityLabel = NSLocalizedStringWithDefaultValue(
+        @"INFO_A11Y_LABEL", nil, nil, @"About this map", @"Accessibility label");
+    _attributionButton.accessibilityHint = NSLocalizedStringWithDefaultValue(
+        @"INFO_A11Y_HINT", nil, nil, @"Shows credits, a feedback form, and more",
+        @"Accessibility hint");
+    [_attributionButton addTarget:self
+                           action:@selector(showAttribution:)
+                 forControlEvents:UIControlEventTouchUpInside];
+    _attributionButton.translatesAutoresizingMaskIntoConstraints = NO;
+    _attributionButton.hidden = !_showsAttributionButton;
+    [_attributionButton addGestureRecognizer:[[UILongPressGestureRecognizer alloc]
+                                                 initWithTarget:self
+                                                         action:@selector(showAttribution:)]];
+    [self addSubview:_attributionButton];
+    [self installAttributionButtonConstraints];
+  }
+  return _attributionButton;
+}
+
+- (MLNCompassButton *)compassView {
+  if (!_compassView) {
+    _compassView = [MLNCompassButton compassButtonWithMapView:self];
+    _compassView.hidden = !_showsCompassView;
+    [self addSubview:_compassView];
+    [self installCompassViewConstraints];
+    if (_mbglMap) {
+      [self updateCompass];
+    }
+  }
+  return _compassView;
+}
+
+- (MLNScaleBar *)scaleBar {
+  if (!_scaleBar) {
+    _scaleBar = [[MLNScaleBar alloc] init];
+    _scaleBar.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:_scaleBar];
+    [self installScaleBarConstraints];
+  }
+  return _scaleBar;
+}
+
+/// Creates the ornaments that are shown and were not used before the first layout. The scale bar
+/// is hidden by default, so `showsScale` creates it.
+- (void)createShownOrnaments {
+  if (_showsLogoView) [self logoView];
+  if (_showsAttributionButton) [self attributionButton];
+  if (_showsCompassView) [self compassView];
+}
+
 + (BOOL)requiresConstraintBasedLayout {
   return YES;
 }
@@ -1266,18 +1300,22 @@ public:
 }
 
 - (void)installCompassViewConstraints {
+  if (!_compassView) return;
+
   // compass view
-  [self updateConstraintsForOrnament:self.compassView
+  [self updateConstraintsForOrnament:_compassView
                          constraints:self.compassViewConstraints
                             position:self.compassViewPosition
-                                size:[self sizeForOrnament:self.compassView
+                                size:[self sizeForOrnament:_compassView
                                                constraints:self.compassViewConstraints]
                              margins:self.compassViewMargins];
 }
 
 - (void)installScaleBarConstraints {
+  if (!_scaleBar) return;
+
   // scale bar view
-  [self updateConstraintsForOrnament:self.scaleBar
+  [self updateConstraintsForOrnament:_scaleBar
                          constraints:self.scaleBarConstraints
                             position:self.scaleBarPosition
                                 size:CGSizeZero
@@ -1285,21 +1323,25 @@ public:
 }
 
 - (void)installLogoViewConstraints {
+  if (!_logoView) return;
+
   // logo view
-  [self updateConstraintsForOrnament:self.logoView
+  [self updateConstraintsForOrnament:_logoView
                          constraints:self.logoViewConstraints
                             position:self.logoViewPosition
-                                size:[self sizeForOrnament:self.logoView
+                                size:[self sizeForOrnament:_logoView
                                                constraints:self.logoViewConstraints]
                              margins:self.logoViewMargins];
 }
 
 - (void)installAttributionButtonConstraints {
+  if (!_attributionButton) return;
+
   // attribution button
-  [self updateConstraintsForOrnament:self.attributionButton
+  [self updateConstraintsForOrnament:_attributionButton
                          constraints:self.attributionButtonConstraints
                             position:self.attributionButtonPosition
-                                size:[self sizeForOrnament:self.attributionButton
+                                size:[self sizeForOrnament:_attributionButton
                                                constraints:self.attributionButtonConstraints]
                              margins:self.attributionButtonMargins];
 }
@@ -1378,6 +1420,8 @@ public:
 
 // This gets called when the view dimension changes, e.g. because the device is being rotated.
 - (void)layoutSubviews {
+  [self createShownOrnaments];
+
   [super layoutSubviews];
 
   // Calling this here instead of in the scale bar itself because if this is done in the
@@ -1385,7 +1429,7 @@ public:
   // `_mbglMap->setSize()` just below that triggers rendering update which triggers
   // another scale bar update which causes a rendering update loop and a major performace
   // degradation.
-  [self.scaleBar invalidateIntrinsicContentSize];
+  [_scaleBar invalidateIntrinsicContentSize];
 
   [self adjustContentInset];
 
@@ -1397,11 +1441,11 @@ public:
     self.mbglMap.setSize([self size]);
   }
 
-  if (self.compassView.alpha) {
+  if (_compassView.alpha) {
     [self updateCompass];
   }
 
-  if (self.compassView.alpha || self.showsUserHeadingIndicator) {
+  if (!_compassView || _compassView.alpha || self.showsUserHeadingIndicator) {
     [self updateHeadingForDeviceOrientation];
   }
 
@@ -1410,21 +1454,21 @@ public:
   [self updateAttributionAlertView];
 
   MLNAssert(
-      self.attributionButton.isHidden ||
-          CGRectContainsRect(self.bounds, self.attributionButton.mgl_frameForIdentifyTransform),
+      !_attributionButton || _attributionButton.isHidden ||
+          CGRectContainsRect(self.bounds, _attributionButton.mgl_frameForIdentifyTransform),
       @"The attribution is not in the visible area of the mapview. Please check your position and "
       @"offset settings");
-  MLNAssert(self.scaleBar.isHidden ||
-                CGRectContainsRect(self.bounds, self.scaleBar.mgl_frameForIdentifyTransform),
+  MLNAssert(!_scaleBar || _scaleBar.isHidden ||
+                CGRectContainsRect(self.bounds, _scaleBar.mgl_frameForIdentifyTransform),
             @"The scaleBar is not in the visible area of the mapview. Please check your position "
             @"and offset settings");
-  MLNAssert(self.compassView.isHidden ||
-                self.compassView.compassVisibility == MLNOrnamentVisibilityHidden ||
-                CGRectContainsRect(self.bounds, self.compassView.mgl_frameForIdentifyTransform),
+  MLNAssert(!_compassView || _compassView.isHidden ||
+                _compassView.compassVisibility == MLNOrnamentVisibilityHidden ||
+                CGRectContainsRect(self.bounds, _compassView.mgl_frameForIdentifyTransform),
             @"The compassView is not in the visible area of the mapview. Please check your "
             @"position and offset settings");
-  MLNAssert(self.logoView.isHidden ||
-                CGRectContainsRect(self.bounds, self.logoView.mgl_frameForIdentifyTransform),
+  MLNAssert(!_logoView || _logoView.isHidden ||
+                CGRectContainsRect(self.bounds, _logoView.mgl_frameForIdentifyTransform),
             @"The logoView is not in the visible area of the mapview. Please check your position "
             @"and offset settings");
 }
@@ -2128,7 +2172,7 @@ public:
   // Don't update:
   //   - annotation views
   //   - attribution button (handled automatically)
-  if ([view isEqual:self.annotationContainerView] || [view isEqual:self.attributionButton]) return;
+  if ([view isEqual:self.annotationContainerView] || [view isEqual:_attributionButton]) return;
 
   if ([view respondsToSelector:@selector(setTintColor:)]) view.tintColor = self.tintColor;
 
@@ -3144,7 +3188,9 @@ static void *windowScreenContext = &windowScreenContext;
 - (void)setShowsScale:(BOOL)showsScale {
   MLNLogDebug(@"Setting showsScale: %@", MLNStringFromBOOL(showsScale));
   _showsScale = showsScale;
-  self.scaleBar.hidden = !showsScale;
+  if (showsScale || _scaleBar) {
+    self.scaleBar.hidden = !showsScale;
+  }
 
   if (showsScale) {
     [self updateScaleBar];
@@ -3154,19 +3200,25 @@ static void *windowScreenContext = &windowScreenContext;
 - (void)setShowsLogoView:(BOOL)showsLogoView {
   MLNLogDebug(@"Setting showsLogoView: %@", MLNStringFromBOOL(showsLogoView));
   _showsLogoView = showsLogoView;
-  self.logoView.hidden = !showsLogoView;
+  if (showsLogoView || _logoView) {
+    self.logoView.hidden = !showsLogoView;
+  }
 }
 
 - (void)setShowsCompassView:(BOOL)showsCompassView {
   MLNLogDebug(@"Setting showsCompassView: %@", MLNStringFromBOOL(showsCompassView));
   _showsCompassView = showsCompassView;
-  self.compassView.hidden = !showsCompassView;
+  if (showsCompassView || _compassView) {
+    self.compassView.hidden = !showsCompassView;
+  }
 }
 
 - (void)setShowsAttributionButton:(BOOL)showsAttributionButton {
   MLNLogDebug(@"Setting showsAttributionButton: %@", MLNStringFromBOOL(showsAttributionButton));
   _showsAttributionButton = showsAttributionButton;
-  self.attributionButton.hidden = !showsAttributionButton;
+  if (showsAttributionButton || _attributionButton) {
+    self.attributionButton.hidden = !showsAttributionButton;
+  }
 }
 
 - (void)setScaleBarShouldShowDarkStyles:(BOOL)scaleBarShouldShowDarkStyles {
@@ -7451,16 +7503,15 @@ static void *windowScreenContext = &windowScreenContext;
 }
 
 - (void)updateCompass {
-  [self.compassView updateCompass];
+  [_compassView updateCompass];
 }
 
 - (void)updateScaleBar {
   // Use the `hidden` property (instead of `self.showsScale`) so that we don't
   // break developers who still rely on the <4.0.0 approach of directly
   // setting this property.
-  if (!self.scaleBar.hidden) {
-    [(MLNScaleBar *)self.scaleBar
-        setMetersPerPoint:[self metersPerPointAtLatitude:self.centerCoordinate.latitude]];
+  if (_scaleBar && !_scaleBar.hidden) {
+    [_scaleBar setMetersPerPoint:[self metersPerPointAtLatitude:self.centerCoordinate.latitude]];
   }
 }
 
