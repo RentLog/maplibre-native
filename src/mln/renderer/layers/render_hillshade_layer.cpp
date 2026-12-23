@@ -128,14 +128,7 @@ void activateRenderTarget(const RenderTargetPtr& renderTarget_, bool activate, U
 
 void RenderHillshadeLayer::markLayerRenderable(bool willRender, UniqueChangeRequestVec& changes) {
     RenderLayer::markLayerRenderable(willRender, changes);
-    // A target is only set up once for a tile, so one that is not complete stays until it is.
-    std::erase_if(activatedRenderTargets, [&](const RenderTargetPtr& renderTarget) {
-        if (renderTarget->isComplete()) {
-            activateRenderTarget(renderTarget, false, changes);
-            return true;
-        }
-        return false;
-    });
+    removeRenderTargets(changes);
 }
 
 void RenderHillshadeLayer::layerRemoved(UniqueChangeRequestVec& changes) {
@@ -257,7 +250,10 @@ void RenderHillshadeLayer::update(gfx::ShaderRegistry& shaders,
         }
         setRenderTileBucketID(tileID, bucket.getID());
 
-        if (!bucket.renderTargetPrepared) {
+        // A target let go before its shader was ready is set up again: the bucket alone still holds it.
+        const bool abandoned = bucket.renderTarget && !bucket.renderTarget->isComplete() &&
+                               bucket.renderTarget.use_count() == 1;
+        if (!bucket.renderTargetPrepared || abandoned) {
             // Set up tile render target
             const uint16_t tilesize = bucket.getDEMData().dim;
             auto renderTarget = context.createRenderTarget({tilesize, tilesize},
@@ -265,6 +261,8 @@ void RenderHillshadeLayer::update(gfx::ShaderRegistry& shaders,
             if (!renderTarget) {
                 continue;
             }
+            // Flat ground, as the shader reads it, until the slopes are drawn.
+            renderTarget->setClearColor({0.5f, 0.5f, 1.0f, 1.0f});
             bucket.renderTarget = renderTarget;
             bucket.renderTargetPrepared = true;
             addRenderTarget(renderTarget, changes);

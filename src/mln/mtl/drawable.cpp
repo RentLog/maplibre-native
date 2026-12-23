@@ -199,8 +199,12 @@ void Drawable::draw(PaintParameters& parameters) const {
         const auto pipelineHash = mln::util::hash(getColorMode().hash(), impl->vertexDescHash);
         impl->pipelineState = shaderMTL.getRenderPipelineState(
             renderable, impl->vertexDesc, getColorMode(), pipelineHash);
-        if (!impl->pipelineState && shaderMTL.isPending(pipelineHash)) {
-            context.markDrawableDeferred();
+        if (!impl->pipelineState) {
+            if (shaderMTL.isPending(pipelineHash)) {
+                context.markDrawableDeferred();
+            } else {
+                assert(!"Failed to create render pipeline state");
+            }
             return;
         }
     }
@@ -236,12 +240,7 @@ void Drawable::draw(PaintParameters& parameters) const {
 
     renderPass.setScissorRect(getMetalScissorRect(parameters.scissorRect));
 
-    if (impl->pipelineState) {
-        renderPass.setRenderPipelineState(impl->pipelineState);
-    } else {
-        assert(!"Failed to create render pipeline state");
-        return;
-    }
+    renderPass.setRenderPipelineState(impl->pipelineState);
 
     // For 3D mode, stenciling is handled by the layer group
     if (!is3D) {

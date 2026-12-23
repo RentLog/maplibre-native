@@ -1,6 +1,7 @@
 #pragma once
 
 #include <mln/gfx/types.hpp>
+#include <mln/util/color.hpp>
 #include <mln/util/size.hpp>
 
 #include <functional>
@@ -78,6 +79,9 @@ public:
     /// Render the layer groups
     void render(RenderOrchestrator&, const RenderTree&, PaintParameters&);
 
+    /// What the target holds where nothing is drawn, black by default.
+    void setClearColor(const Color& color) { clearColor = color; }
+
     /// Whether the last render drew everything, with no drawable left out for its shader.
     bool isComplete() const noexcept { return complete; }
 
@@ -86,6 +90,7 @@ protected:
     std::unique_ptr<gfx::OffscreenTexture> offscreenTexture;
     using LayerGroupMap = std::map<int32_t, LayerGroupBasePtr>;
     LayerGroupMap layerGroupsByLayerIndex;
+    Color clearColor{0.0f, 0.0f, 0.0f, 1.0f};
     bool complete = false;
 };
 

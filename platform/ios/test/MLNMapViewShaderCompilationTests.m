@@ -21,10 +21,10 @@ static dispatch_block_t Replace(SEL selector, id (^replacement)(IMP original)) {
   };
 }
 
-static void Delay(dispatch_block_t completion) {
+static void Delay(NSTimeInterval seconds, dispatch_block_t completion) {
   delayedCompiles++;
   pendingCompiles++;
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(CompileDelay * NSEC_PER_SEC)),
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)),
                  dispatch_get_main_queue(), ^{
                    pendingCompiles--;
                    completion();
@@ -69,7 +69,9 @@ static void Delay(dispatch_block_t completion) {
   [self.restore
       addObject:Replace(asyncLibrary, ^id(IMP original) {
         return ^(id device, NSString *source, id options, MTLNewLibraryCompletionHandler handler) {
-          Delay(^{
+          // The clipping mask comes last, so that it alone holds the map back.
+          BOOL isMask = [source containsString:@"ClipUBO"];
+          Delay(isMask ? 3 * CompileDelay : CompileDelay, ^{
             ((void (*)(id, SEL, id, id, id))original)(device, asyncLibrary, source, options,
                                                       handler);
           });
