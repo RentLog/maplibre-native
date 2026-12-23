@@ -9,6 +9,7 @@ static const NSTimeInterval CompileDelay = 0.3;
 static NSInteger compilesOnMainThread;
 static NSInteger pendingCompiles;
 static NSInteger delayedCompiles;
+static NSInteger delayedPipelines;
 
 /// Replaces a method of the Metal device's class; the returned block puts the original back.
 static dispatch_block_t Replace(SEL selector, id (^replacement)(IMP original)) {
@@ -35,6 +36,9 @@ static void Delay(NSTimeInterval seconds, dispatch_block_t completion) {
 @property (nonatomic) UIWindow *window;
 @property (nonatomic) XCTestExpectation *fullyRendered;
 @property (nonatomic) NSInteger pendingWhenFullyRendered;
+@property (nonatomic) XCTestExpectation *imageDrawn;
+@property (nonatomic) NSInteger pipelinesBeforeImage;
+@property (nonatomic) NSInteger pendingWhenImageDrawn;
 @property (nonatomic) NSCountedSet<NSNumber *> *started;
 @property (nonatomic) NSCountedSet<NSNumber *> *finished;
 @property (nonatomic) NSMutableArray<dispatch_block_t> *restore;
@@ -44,7 +48,7 @@ static void Delay(NSTimeInterval seconds, dispatch_block_t completion) {
 
 - (void)setUp {
   [super setUp];
-  compilesOnMainThread = pendingCompiles = delayedCompiles = 0;
+  compilesOnMainThread = pendingCompiles = delayedCompiles = delayedPipelines = 0;
   self.started = [NSCountedSet set];
   self.finished = [NSCountedSet set];
   self.restore = [NSMutableArray array];
@@ -74,6 +78,18 @@ static void Delay(NSTimeInterval seconds, dispatch_block_t completion) {
           Delay(isMask ? 3 * CompileDelay : CompileDelay, ^{
             ((void (*)(id, SEL, id, id, id))original)(device, asyncLibrary, source, options,
                                                       handler);
+          });
+        };
+      })];
+  SEL asyncPipeline = @selector(newRenderPipelineStateWithDescriptor:completionHandler:);
+  [self.restore
+      addObject:Replace(asyncPipeline, ^id(IMP original) {
+        return ^(id device, id descriptor, MTLNewRenderPipelineStateCompletionHandler handler) {
+          // The caller may reuse its descriptor once this returns.
+          id held = [descriptor copy];
+          delayedPipelines++;
+          Delay(CompileDelay, ^{
+            ((void (*)(id, SEL, id, id))original)(device, asyncPipeline, held, handler);
           });
         };
       })];
@@ -107,7 +123,7 @@ static void Delay(NSTimeInterval seconds, dispatch_block_t completion) {
   XCTFail(@"Shader %ld did not compile", (long)id);
 }
 
-- (UIImage *)mapView:(MLNMapView *)mapView didFailToLoadImage:(NSString *)imageName {
+- (UIImage *)redSquare {
   return [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(16, 16)]
       imageWithActions:^(UIGraphicsImageRendererContext *context) {
         [UIColor.redColor setFill];
@@ -115,10 +131,22 @@ static void Delay(NSTimeInterval seconds, dispatch_block_t completion) {
       }];
 }
 
+- (UIImage *)mapView:(MLNMapView *)mapView didFailToLoadImage:(NSString *)imageName {
+  return [self redSquare];
+}
+
 - (void)mapViewDidFinishRenderingMap:(MLNMapView *)mapView fullyRendered:(BOOL)fullyRendered {
   if (!fullyRendered) return;
   self.pendingWhenFullyRendered = pendingCompiles;
   [self.fullyRendered fulfill];
+}
+
+/// "Finished rendering" comes once a style, so a later layer is waited for here.
+- (void)mapViewDidBecomeIdle:(MLNMapView *)mapView {
+  if (!self.imageDrawn || delayedPipelines == self.pipelinesBeforeImage) return;
+  self.pendingWhenImageDrawn = pendingCompiles;
+  [self.imageDrawn fulfill];
+  self.imageDrawn = nil;
 }
 
 - (void)testShadersCompileOffTheMainThreadBeforeTheMapIsFullyRendered {
@@ -141,12 +169,27 @@ static void Delay(NSTimeInterval seconds, dispatch_block_t completion) {
     [self.window addSubview:mapView];
     [self.window makeKeyAndVisible];
     [self waitForExpectations:@[ self.fullyRendered ] timeout:60];
+    XCTAssertEqual(self.pendingWhenFullyRendered, 0);
+
+    // A layer first shown on a map that is already drawn, with a program and a pipeline of its own.
+    self.pipelinesBeforeImage = delayedPipelines;
+    XCTestExpectation *imageDrawn = [self expectationWithDescription:@"image drawn"];
+    self.imageDrawn = imageDrawn;
+    MLNCoordinateQuad quad = MLNCoordinateQuadMake(
+        CLLocationCoordinate2DMake(20, -20), CLLocationCoordinate2DMake(-20, -20),
+        CLLocationCoordinate2DMake(-20, 20), CLLocationCoordinate2DMake(20, 20));
+    MLNImageSource *source = [[MLNImageSource alloc] initWithIdentifier:@"image"
+                                                         coordinateQuad:quad
+                                                                  image:[self redSquare]];
+    [mapView.style addSource:source];
+    [mapView.style addLayer:[[MLNRasterStyleLayer alloc] initWithIdentifier:@"r" source:source]];
+    [self waitForExpectations:@[ imageDrawn ] timeout:60];
+    XCTAssertEqual(self.pendingWhenImageDrawn, 0);
     [mapView removeFromSuperview];
   }
 
   XCTAssertEqual(compilesOnMainThread, 0);
   XCTAssertGreaterThanOrEqual(delayedCompiles, 3);
-  XCTAssertEqual(self.pendingWhenFullyRendered, 0);
   XCTAssertEqualObjects(self.finished, self.started);
 }
 
