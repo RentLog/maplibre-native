@@ -87,14 +87,6 @@ void Context::reportFinishedCompiles() {
     });
 }
 
-namespace {
-/// Programs that have to be ready in the frame that asks for them. The clipping masks are not drawn through a
-/// drawable, and a hillshade tile's target is prepared in one frame only.
-bool isNeededAtOnce(const shaders::BuiltIn shaderID) {
-    return shaderID == shaders::BuiltIn::ClippingMaskProgram || shaderID == shaders::BuiltIn::HillshadePrepareShader;
-}
-} // namespace
-
 void Context::endFrame() {
     reportFinishedCompiles();
 }
@@ -170,7 +162,7 @@ UniqueShaderProgram Context::createProgram(shaders::BuiltIn shaderID,
 
     const auto& device = backend.getDevice();
 
-    if (asyncShaderCompilation && !isNeededAtOnce(shaderID)) {
+    if (asyncShaderCompilation) {
         auto pending = std::make_shared<ShaderProgram::PendingFunctions>();
         pendingCompiles.push_back({shaderID, std::move(defineStr), pending});
         auto shader = std::make_unique<ShaderProgram>(name, backend, pending);
@@ -448,9 +440,13 @@ bool Context::renderTileClippingMasks(gfx::RenderPass& renderPass,
                                                  vertexSize,
                                                  MTL::VertexStepFunctionPerVertex,
                                                  1);
-        if (auto state = mtlShader.getRenderPipelineState(
-                renderable, vertDesc, colorMode, mln::util::hash(colorMode.hash(), hash))) {
+        const auto pipelineHash = mln::util::hash(colorMode.hash(), hash);
+        if (auto state = mtlShader.getRenderPipelineState(renderable, vertDesc, colorMode, pipelineHash)) {
             clipMaskPipelineState = std::move(state);
+        } else if (mtlShader.isPending(pipelineHash)) {
+            // Without its mask a clipped drawable fails the stencil test, so it is left out as well.
+            markDrawableDeferred();
+            return false;
         }
     }
     if (clipMaskPipelineState) {

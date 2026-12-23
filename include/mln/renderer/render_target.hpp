@@ -78,11 +78,15 @@ public:
     /// Render the layer groups
     void render(RenderOrchestrator&, const RenderTree&, PaintParameters&);
 
+    /// Whether the last render drew everything, with no drawable left out for its shader.
+    bool isComplete() const noexcept { return complete; }
+
 protected:
     gfx::Context& context;
     std::unique_ptr<gfx::OffscreenTexture> offscreenTexture;
     using LayerGroupMap = std::map<int32_t, LayerGroupBasePtr>;
     LayerGroupMap layerGroupsByLayerIndex;
+    bool complete = false;
 };
 
 } // namespace mln

@@ -128,7 +128,14 @@ void activateRenderTarget(const RenderTargetPtr& renderTarget_, bool activate, U
 
 void RenderHillshadeLayer::markLayerRenderable(bool willRender, UniqueChangeRequestVec& changes) {
     RenderLayer::markLayerRenderable(willRender, changes);
-    removeRenderTargets(changes);
+    // A target is only set up once for a tile, so one that is not complete stays until it is.
+    std::erase_if(activatedRenderTargets, [&](const RenderTargetPtr& renderTarget) {
+        if (renderTarget->isComplete()) {
+            activateRenderTarget(renderTarget, false, changes);
+            return true;
+        }
+        return false;
+    });
 }
 
 void RenderHillshadeLayer::layerRemoved(UniqueChangeRequestVec& changes) {

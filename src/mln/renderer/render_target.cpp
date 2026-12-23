@@ -65,6 +65,8 @@ void RenderTarget::upload(gfx::UploadPass& uploadPass) {
 }
 
 void RenderTarget::render(RenderOrchestrator& orchestrator, const RenderTree& renderTree, PaintParameters& parameters) {
+    const bool deferredBefore = context.takeDrawableDeferred();
+
     parameters.renderPass = parameters.encoder->createRenderPass("render target",
                                                                  {.renderable = *offscreenTexture,
                                                                   .clearColor = Color{0.0f, 0.0f, 0.0f, 1.0f},
@@ -113,6 +115,11 @@ void RenderTarget::render(RenderOrchestrator& orchestrator, const RenderTree& re
     parameters.encoder->present(*offscreenTexture);
 
     parameters.scissorRect = prevScissorRect;
+
+    complete = !context.takeDrawableDeferred();
+    if (deferredBefore || !complete) {
+        context.markDrawableDeferred();
+    }
 }
 
 } // namespace mln
