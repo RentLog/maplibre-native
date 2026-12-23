@@ -47,6 +47,8 @@
 }
 
 - (void)testShownOrnamentsAreCreatedOnTheFirstLayout {
+  XCTAssertEqual([self ornamentCount], 0u);
+
   [self.mapView setNeedsLayout];
   [self.mapView layoutIfNeeded];
 
@@ -60,6 +62,7 @@
   self.mapView.showsLogoView = NO;
   self.mapView.logoViewMargins = CGPointMake(20, 20);
   [self.mapView layoutIfNeeded];
+  XCTAssertEqual([self countOf:UIImageView.class], 0u);
 
   self.mapView.showsLogoView = YES;
   self.mapView.showsScale = YES;
@@ -69,6 +72,31 @@
   XCTAssertFalse(self.mapView.logoView.hidden);
   XCTAssertEqualWithAccuracy(CGRectGetMinX(self.mapView.logoView.frame), 20, 0.01);
   XCTAssertFalse(self.mapView.scaleBar.hidden);
+}
+
+- (void)testOrnamentsStayUnderAViewTheAppAddedBeforeTheFirstLayout {
+  UIView *own = [[UIView alloc] init];
+  [self.mapView addSubview:own];
+  [self.mapView setNeedsLayout];
+  [self.mapView layoutIfNeeded];
+  self.mapView.showsScale = YES;
+
+  XCTAssertEqual([self ornamentCount], 4u);
+  XCTAssertEqual(self.mapView.subviews.lastObject, own);
+}
+
+- (void)testACompassCreatedOnATurnedMapShowsItsDirection {
+  self.mapView.showsCompassView = NO;
+  self.mapView.zoomLevel = 15;
+  [self.mapView setDirection:45 animated:NO];
+  [self.mapView layoutIfNeeded];
+  XCTAssertEqual([self countOf:MLNCompassButton.class], 0u);
+
+  self.mapView.showsCompassView = YES;
+
+  XCTAssertFalse(self.mapView.compassView.hidden);
+  XCTAssertFalse(CGAffineTransformIsIdentity(self.mapView.compassView.transform));
+  XCTAssertGreaterThan(CGRectGetWidth(self.mapView.compassView.bounds), 0);
 }
 
 - (void)testAHiddenOrnamentReadByTheAppStaysHidden {

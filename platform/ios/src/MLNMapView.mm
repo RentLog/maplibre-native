@@ -1091,8 +1091,18 @@ public:
 
 // MARK: Ornaments
 
+/// Adds an ornament right above the rendered map, under any view the app has added since.
+- (void)addOrnament:(UIView *)ornament {
+  UIView *renderView = _mbglView ? _mbglView->getView() : nil;
+  if (renderView.superview == self) {
+    [self insertSubview:ornament aboveSubview:renderView];
+  } else {
+    [self insertSubview:ornament atIndex:0];
+  }
+}
+
 - (UIImageView *)logoView {
-  if (!_logoView) {
+  if (!_logoView && _logoViewConstraints) {
     UIImage *logo = [UIImage mgl_resourceImageNamed:@"maplibre-logo-stroke-gray"];
     _logoView = [[UIImageView alloc] initWithImage:logo];
     _logoView.accessibilityTraits = UIAccessibilityTraitStaticText;
@@ -1100,14 +1110,14 @@ public:
         @"LOGO_A11Y_LABEL", nil, nil, @"Mapbox", @"Accessibility label");
     _logoView.translatesAutoresizingMaskIntoConstraints = NO;
     _logoView.hidden = !_showsLogoView;
-    [self addSubview:_logoView];
+    [self addOrnament:_logoView];
     [self installLogoViewConstraints];
   }
   return _logoView;
 }
 
 - (UIButton *)attributionButton {
-  if (!_attributionButton) {
+  if (!_attributionButton && _attributionButtonConstraints) {
     _attributionButton = [UIButton buttonWithType:UIButtonTypeInfoLight];
     _attributionButton.accessibilityLabel = NSLocalizedStringWithDefaultValue(
         @"INFO_A11Y_LABEL", nil, nil, @"About this map", @"Accessibility label");
@@ -1122,17 +1132,17 @@ public:
     [_attributionButton addGestureRecognizer:[[UILongPressGestureRecognizer alloc]
                                                  initWithTarget:self
                                                          action:@selector(showAttribution:)]];
-    [self addSubview:_attributionButton];
+    [self addOrnament:_attributionButton];
     [self installAttributionButtonConstraints];
   }
   return _attributionButton;
 }
 
 - (MLNCompassButton *)compassView {
-  if (!_compassView) {
+  if (!_compassView && _compassViewConstraints) {
     _compassView = [MLNCompassButton compassButtonWithMapView:self];
     _compassView.hidden = !_showsCompassView;
-    [self addSubview:_compassView];
+    [self addOrnament:_compassView];
     [self installCompassViewConstraints];
     if (_mbglMap) {
       [self updateCompass];
@@ -1142,10 +1152,10 @@ public:
 }
 
 - (MLNScaleBar *)scaleBar {
-  if (!_scaleBar) {
+  if (!_scaleBar && _scaleBarConstraints) {
     _scaleBar = [[MLNScaleBar alloc] init];
     _scaleBar.translatesAutoresizingMaskIntoConstraints = NO;
-    [self addSubview:_scaleBar];
+    [self addOrnament:_scaleBar];
     [self installScaleBarConstraints];
   }
   return _scaleBar;
