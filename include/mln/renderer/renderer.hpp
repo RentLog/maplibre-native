@@ -110,6 +110,9 @@ public:
      */
     const std::vector<PlacedSymbolData>& getPlacedSymbolsData() const;
 
+    /// See `gfx::Context::setAsyncShaderCompilation`.
+    void setAsyncShaderCompilation(bool);
+
     // Memory
     void setTileCacheEnabled(bool);
     bool getTileCacheEnabled() const;

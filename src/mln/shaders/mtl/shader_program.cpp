@@ -78,7 +78,32 @@ ShaderProgram::ShaderProgram(std::string name, RendererBackend& backend_, MTLFun
       vertexFunction(std::move(vert)),
       fragmentFunction(std::move(frag)) {}
 
+ShaderProgram::ShaderProgram(std::string name,
+                             RendererBackend& backend_,
+                             std::shared_ptr<const PendingFunctions> pending)
+    : ShaderProgramBase(),
+      shaderName(std::move(name)),
+      backend(backend_),
+      async(true),
+      pendingFunctions(std::move(pending)) {}
+
 ShaderProgram::~ShaderProgram() noexcept = default;
+
+bool ShaderProgram::adoptFunctions() const {
+    if (pendingFunctions) {
+        if (!pendingFunctions->ready.load(std::memory_order_acquire)) {
+            return false;
+        }
+        vertexFunction = pendingFunctions->vertex;
+        fragmentFunction = pendingFunctions->fragment;
+        pendingFunctions.reset();
+    }
+    return true;
+}
+
+bool ShaderProgram::isPending(const std::size_t reuseHash) const {
+    return pendingFunctions || pendingPipelines.contains(reuseHash);
+}
 
 MTLRenderPipelineStatePtr ShaderProgram::getRenderPipelineState(const gfx::Renderable& renderable,
                                                                 const MTLVertexDescriptorPtr& vertexDescriptor,
@@ -88,6 +113,20 @@ MTLRenderPipelineStatePtr ShaderProgram::getRenderPipelineState(const gfx::Rende
         // we'd like to reuse a previous value
         if (auto it = renderPipelineStateCache.find(reuseHash.value()); it != renderPipelineStateCache.end())
             return it->second;
+
+        if (auto it = pendingPipelines.find(reuseHash.value()); it != pendingPipelines.end()) {
+            if (!it->second->ready.load(std::memory_order_acquire)) {
+                return {};
+            }
+            auto state = it->second->state;
+            pendingPipelines.erase(it);
+            renderPipelineStateCache[reuseHash.value()] = state;
+            return state;
+        }
+    }
+
+    if (!adoptFunctions() || !vertexFunction) {
+        return {};
     }
 
     auto pool = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
@@ -160,8 +199,33 @@ MTLRenderPipelineStatePtr ShaderProgram::getRenderPipelineState(const gfx::Rende
         desc->setStencilAttachmentPixelFormat(*stencilFormat);
     }
 
-    NS::Error* error = nullptr;
     const auto& device = backend.getDevice();
+
+    if (async && reuseHash.has_value()) {
+        auto pending = std::make_shared<PendingPipeline>();
+        device->newRenderPipelineState(
+            desc.get(),
+            MTL::NewRenderPipelineStateCompletionHandlerFunction(
+                [pending, name = shaderName](MTL::RenderPipelineState* state, NS::Error* error) {
+                    if (state) {
+                        pending->state = NS::RetainPtr(state);
+                    } else {
+                        const auto errPtr = error ? error->localizedDescription()->utf8String() : nullptr;
+                        Log::Error(Event::Shader,
+                                   name + " newRenderPipelineState failed" + (errPtr ? ": "s + errPtr : ""s));
+                    }
+                    pending->ready.store(true, std::memory_order_release);
+                }));
+        // Metal calls the handler before returning when the pipeline is in its cache.
+        if (pending->ready.load(std::memory_order_acquire)) {
+            renderPipelineStateCache[reuseHash.value()] = pending->state;
+            return pending->state;
+        }
+        pendingPipelines[reuseHash.value()] = std::move(pending);
+        return {};
+    }
+
+    NS::Error* error = nullptr;
     auto rps = NS::TransferPtr(device->newRenderPipelineState(desc.get(), &error));
 
     if (!rps || error) {

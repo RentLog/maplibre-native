@@ -93,6 +93,7 @@ void Renderer::Impl::render(const RenderTree& renderTree, const std::shared_ptr<
     MLN_TRACE_FUNC();
     auto& context = backend.getContext();
     context.setObserver(this);
+    context.setAsyncShaderCompilation(asyncShaderCompilation);
 
     assert(updateParameters);
 
@@ -485,13 +486,17 @@ void Renderer::Impl::render(const RenderTree& renderTree, const std::shared_ptr<
     // Add the feature info from the render orchestrator
     stats->frameRenderedFeatures = std::move(orchestrator.moveFrameRenderedFeatures());
 
+    // A drawable left out for its shader makes the frame a partial one and asks for the next.
+    const bool drawableDeferred = context.takeDrawableDeferred();
+    const bool complete = renderTreeParameters.loaded && !drawableDeferred;
+
     observer->onDidFinishRenderingFrame(
-        renderTreeParameters.loaded ? RendererObserver::RenderMode::Full : RendererObserver::RenderMode::Partial,
-        renderTreeParameters.needsRepaint,
+        complete ? RendererObserver::RenderMode::Full : RendererObserver::RenderMode::Partial,
+        renderTreeParameters.needsRepaint || drawableDeferred,
         renderTreeParameters.placementChanged,
         std::move(stats));
 
-    if (!renderTreeParameters.loaded) {
+    if (!complete) {
         renderState = RenderState::Partial;
     } else if (renderState != RenderState::Fully) {
         renderState = RenderState::Fully;

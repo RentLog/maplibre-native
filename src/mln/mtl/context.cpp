@@ -70,9 +70,34 @@ Context::~Context() noexcept {
 
 void Context::beginFrame() {
     backend.getThreadPool().runRenderJobs();
+    reportFinishedCompiles();
 }
 
-void Context::endFrame() {}
+void Context::reportFinishedCompiles() {
+    std::erase_if(pendingCompiles, [this](const PendingCompile& compile) {
+        if (!compile.functions->ready.load(std::memory_order_acquire)) {
+            return false;
+        }
+        if (compile.functions->vertex) {
+            observer->onPostCompileShader(compile.shaderID, gfx::Backend::Type::Metal, compile.defines);
+        } else {
+            observer->onShaderCompileFailed(compile.shaderID, gfx::Backend::Type::Metal, compile.defines);
+        }
+        return true;
+    });
+}
+
+namespace {
+/// Programs that have to be ready in the frame that asks for them. The clipping masks are not drawn through a
+/// drawable, and a hillshade tile's target is prepared in one frame only.
+bool isNeededAtOnce(const shaders::BuiltIn shaderID) {
+    return shaderID == shaders::BuiltIn::ClippingMaskProgram || shaderID == shaders::BuiltIn::HillshadePrepareShader;
+}
+} // namespace
+
+void Context::endFrame() {
+    reportFinishedCompiles();
+}
 
 std::unique_ptr<gfx::CommandEncoder> Context::createCommandEncoder() {
     return std::make_unique<CommandEncoder>(*this);
@@ -144,6 +169,42 @@ UniqueShaderProgram Context::createProgram(shaders::BuiltIn shaderID,
         source.data(), NS::UTF8StringEncoding); // NOLINT(bugprone-suspicious-stringview-data-usage)
 
     const auto& device = backend.getDevice();
+
+    if (asyncShaderCompilation && !isNeededAtOnce(shaderID)) {
+        auto pending = std::make_shared<ShaderProgram::PendingFunctions>();
+        pendingCompiles.push_back({shaderID, std::move(defineStr), pending});
+        auto shader = std::make_unique<ShaderProgram>(name, backend, pending);
+        device->newLibrary(
+            nsSource,
+            options.get(),
+            MTL::NewLibraryCompletionHandlerFunction(
+                [pending,
+                 name = std::move(name),
+                 vertexName = std::string(vertexName),
+                 fragmentName = std::string(fragmentName)](MTL::Library* library, NS::Error* compileError) {
+                    const auto handlerPool = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
+                    if (library) {
+                        const auto function = [&](const std::string& functionName) {
+                            return NS::TransferPtr(
+                                library->newFunction(NS::String::string(functionName.c_str(), NS::UTF8StringEncoding)));
+                        };
+                        auto vertex = function(vertexName);
+                        auto fragment = fragmentName.empty() ? MTLFunctionPtr{} : function(fragmentName);
+                        if (vertex && (fragment || fragmentName.empty())) {
+                            pending->vertex = std::move(vertex);
+                            pending->fragment = std::move(fragment);
+                        }
+                    }
+                    if (!pending->vertex) {
+                        const auto errPtr = compileError ? compileError->localizedDescription()->utf8String() : nullptr;
+                        Log::Error(Event::Shader,
+                                   name + " compile failed" + (errPtr ? ": " + std::string(errPtr) : std::string()));
+                    }
+                    pending->ready.store(true, std::memory_order_release);
+                }));
+        return shader;
+    }
+
     auto library = NS::TransferPtr(device->newLibrary(nsSource, options.get(), &error));
     if (!library || error) {
         const auto errPtr = error ? error->localizedDescription()->utf8String() : nullptr;
