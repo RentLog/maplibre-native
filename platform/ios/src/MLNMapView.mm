@@ -730,6 +730,8 @@ public:
           : std::nullopt;
   auto renderer = std::make_unique<mln::Renderer>(_mbglView->getRendererBackend(),
                                                   config.scaleFactor, localFontFamilyName);
+  // The map is drawn on the main thread, which a shader's first compile holds for about 0.5 s.
+  renderer->setAsyncShaderCompilation(true);
   BOOL enableCrossSourceCollisions = !config.perSourceCollisions;
   _rendererFrontend = std::make_unique<MLNRenderFrontend>(std::move(renderer), self,
                                                           _mbglView->getRendererBackend());

@@ -191,6 +191,24 @@ void Drawable::draw(PaintParameters& parameters) const {
 
     const auto& shaderMTL = static_cast<const ShaderProgram&>(*shader);
 
+    // Before anything is bound, as a deferred drawable has to leave the pass as it was.
+    if (!impl->vertexDesc) {
+        assert(!"Vertex descriptor missing");
+    }
+    if (!impl->pipelineState) {
+        const auto pipelineHash = mln::util::hash(getColorMode().hash(), impl->vertexDescHash);
+        impl->pipelineState = shaderMTL.getRenderPipelineState(
+            renderable, impl->vertexDesc, getColorMode(), pipelineHash);
+        if (!impl->pipelineState) {
+            if (shaderMTL.isPending(pipelineHash)) {
+                context.markDrawableDeferred();
+            } else {
+                assert(!"Failed to create render pipeline state");
+            }
+            return;
+        }
+    }
+
 #if !defined(NDEBUG)
     const auto debugGroup = parameters.encoder->createDebugGroup(debugLabel(*this));
 #endif
@@ -216,26 +234,13 @@ void Drawable::draw(PaintParameters& parameters) const {
         return;
     }
 
-    if (!impl->vertexDesc) {
-        assert(!"Vertex descriptor missing");
-    }
-
     const auto& cullMode = getCullFaceMode();
     renderPass.setCullMode(cullMode.enabled ? mapCullMode(cullMode.side) : MTL::CullModeNone);
     renderPass.setFrontFacingWinding(mapWindingMode(cullMode.winding));
 
     renderPass.setScissorRect(getMetalScissorRect(parameters.scissorRect));
 
-    if (!impl->pipelineState) {
-        impl->pipelineState = shaderMTL.getRenderPipelineState(
-            renderable, impl->vertexDesc, getColorMode(), mln::util::hash(getColorMode().hash(), impl->vertexDescHash));
-    }
-    if (impl->pipelineState) {
-        renderPass.setRenderPipelineState(impl->pipelineState);
-    } else {
-        assert(!"Failed to create render pipeline state");
-        return;
-    }
+    renderPass.setRenderPipelineState(impl->pipelineState);
 
     // For 3D mode, stenciling is handled by the layer group
     if (!is3D) {

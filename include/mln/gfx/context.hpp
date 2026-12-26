@@ -15,6 +15,7 @@
 #include <string>
 #include <mutex>
 #include <shared_mutex>
+#include <utility>
 
 namespace mln {
 
@@ -133,6 +134,17 @@ public:
     /// Get the generic shader with the specified name
     virtual gfx::ShaderProgramBasePtr getGenericShader(gfx::ShaderRegistry&, const std::string& name) = 0;
 
+    /// Compile shaders and build pipelines off the render thread, where the backend can (Metal).
+    /// A drawable whose program is not ready is left out of the frame and another frame follows.
+    /// Off by default, so that a single-frame render (a snapshot, a render test) is complete.
+    void setAsyncShaderCompilation(bool enabled) { asyncShaderCompilation = enabled; }
+
+    /// A drawable was left out of this frame because its program was not ready.
+    void markDrawableDeferred() { drawableDeferred = true; }
+
+    /// Whether any drawable was left out since the last call.
+    bool takeDrawableDeferred() { return std::exchange(drawableDeferred, false); }
+
     /// Create a tile layer group implementation
     virtual TileLayerGroupPtr createTileLayerGroup(int32_t layerIndex,
                                                    std::size_t initialCapacity,
@@ -187,6 +199,8 @@ protected:
     std::shared_mutex renderingStatsMutex;
     gfx::RenderingStats stats;
     ContextObserver* observer;
+    bool asyncShaderCompilation = false;
+    bool drawableDeferred = false;
 };
 
 } // namespace gfx

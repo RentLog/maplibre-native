@@ -70,9 +70,26 @@ Context::~Context() noexcept {
 
 void Context::beginFrame() {
     backend.getThreadPool().runRenderJobs();
+    reportFinishedCompiles();
 }
 
-void Context::endFrame() {}
+void Context::reportFinishedCompiles() {
+    std::erase_if(pendingCompiles, [this](const PendingCompile& compile) {
+        if (!compile.functions->ready.load(std::memory_order_acquire)) {
+            return false;
+        }
+        if (compile.functions->vertex) {
+            observer->onPostCompileShader(compile.shaderID, gfx::Backend::Type::Metal, compile.defines);
+        } else {
+            observer->onShaderCompileFailed(compile.shaderID, gfx::Backend::Type::Metal, compile.defines);
+        }
+        return true;
+    });
+}
+
+void Context::endFrame() {
+    reportFinishedCompiles();
+}
 
 std::unique_ptr<gfx::CommandEncoder> Context::createCommandEncoder() {
     return std::make_unique<CommandEncoder>(*this);
@@ -144,6 +161,68 @@ UniqueShaderProgram Context::createProgram(shaders::BuiltIn shaderID,
         source.data(), NS::UTF8StringEncoding); // NOLINT(bugprone-suspicious-stringview-data-usage)
 
     const auto& device = backend.getDevice();
+
+    if (asyncShaderCompilation) {
+        auto pending = std::make_shared<ShaderProgram::PendingFunctions>();
+        pendingCompiles.push_back({shaderID, std::move(defineStr), pending});
+        auto shader = std::make_unique<ShaderProgram>(name, backend, pending);
+        // Tried again a few times, as Metal can fail for a reason of its own, such as an app put in the background.
+        struct Compile {
+            MTLDevicePtr device;
+            NS::SharedPtr<NS::String> source;
+            NS::SharedPtr<MTL::CompileOptions> options;
+            std::string name;
+            std::string vertexName;
+            std::string fragmentName;
+            std::shared_ptr<ShaderProgram::PendingFunctions> pending;
+
+            void start(int retries) const {
+                device->newLibrary(
+                    source.get(),
+                    options.get(),
+                    MTL::NewLibraryCompletionHandlerFunction(
+                        [compile = *this, retries](MTL::Library* library, NS::Error* compileError) {
+                            const auto handlerPool = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
+                            compile.finish(library, compileError, retries);
+                        }));
+            }
+
+            void finish(MTL::Library* library, NS::Error* compileError, int retries) const {
+                if (library) {
+                    const auto function = [&](const std::string& functionName) {
+                        return NS::TransferPtr(
+                            library->newFunction(NS::String::string(functionName.c_str(), NS::UTF8StringEncoding)));
+                    };
+                    auto vertex = function(vertexName);
+                    auto fragment = fragmentName.empty() ? MTLFunctionPtr{} : function(fragmentName);
+                    if (vertex && (fragment || fragmentName.empty())) {
+                        pending->vertex = std::move(vertex);
+                        pending->fragment = std::move(fragment);
+                    }
+                }
+                if (!pending->vertex) {
+                    const auto errPtr = compileError ? compileError->localizedDescription()->utf8String() : nullptr;
+                    Log::Error(Event::Shader,
+                               name + " compile failed" + (errPtr ? ": " + std::string(errPtr) : std::string()));
+                    if (!library && retries > 0) {
+                        start(retries - 1);
+                        return;
+                    }
+                }
+                pending->ready.store(true, std::memory_order_release);
+            }
+        };
+        Compile{device,
+                NS::RetainPtr(nsSource),
+                options,
+                std::move(name),
+                std::string(vertexName),
+                std::string(fragmentName),
+                std::move(pending)}
+            .start(ShaderProgram::asyncRetries);
+        return shader;
+    }
+
     auto library = NS::TransferPtr(device->newLibrary(nsSource, options.get(), &error));
     if (!library || error) {
         const auto errPtr = error ? error->localizedDescription()->utf8String() : nullptr;
@@ -387,9 +466,13 @@ bool Context::renderTileClippingMasks(gfx::RenderPass& renderPass,
                                                  vertexSize,
                                                  MTL::VertexStepFunctionPerVertex,
                                                  1);
-        if (auto state = mtlShader.getRenderPipelineState(
-                renderable, vertDesc, colorMode, mln::util::hash(colorMode.hash(), hash))) {
+        const auto pipelineHash = mln::util::hash(colorMode.hash(), hash);
+        if (auto state = mtlShader.getRenderPipelineState(renderable, vertDesc, colorMode, pipelineHash)) {
             clipMaskPipelineState = std::move(state);
+        } else if (mtlShader.isPending(pipelineHash)) {
+            // Without its mask a clipped drawable fails the stencil test, so it is left out as well.
+            markDrawableDeferred();
+            return false;
         }
     }
     if (clipMaskPipelineState) {
