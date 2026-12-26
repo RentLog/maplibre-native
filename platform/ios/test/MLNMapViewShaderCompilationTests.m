@@ -10,7 +10,8 @@ static NSInteger compilesOnMainThread;
 static NSInteger pendingCompiles;
 static NSInteger delayedCompiles;
 static NSInteger delayedPipelines;
-/// How many of the next compiles, and of the next pipelines, fail as an interrupted one does.
+/// How many of the clipping mask's compiles, and of the next pipelines, fail as an interrupted one
+/// does.
 static NSInteger compilesToFail;
 static NSInteger pipelinesToFail;
 /// Set while the engine's own asynchronous call is passed on, in which a driver may use its
@@ -88,7 +89,7 @@ static NSError *Interrupted(void) {
           // The clipping mask comes last, so that it alone holds the map back.
           BOOL isMask = [source containsString:@"ClipUBO"];
           Delay(isMask ? 3 * CompileDelay : CompileDelay, ^{
-            if (compilesToFail > 0) {
+            if (isMask && compilesToFail > 0) {
               compilesToFail--;
               handler(nil, Interrupted());
               return;
@@ -227,8 +228,9 @@ static NSError *Interrupted(void) {
   @autoreleasepool {
     MLNMapView *mapView = [[MLNMapView alloc]
         initWithFrame:UIScreen.mainScreen.bounds
-            styleJSON:@"{\"version\":8,\"sources\":{},\"layers\":[{\"id\":\"b\",\"type\":"
-                      @"\"background\",\"paint\":{\"background-color\":\"#ff0000\"}}]}"];
+            styleJSON:@"{\"version\":8,\"sources\":{\"s\":{\"type\":\"geojson\",\"data\":{\"type\":"
+                      @"\"Polygon\",\"coordinates\":[[[-20,-20],[20,-20],[20,20],[-20,-20]]]}}},"
+                      @"\"layers\":[{\"id\":\"f\",\"type\":\"fill\",\"source\":\"s\"}]}"];
     mapView.delegate = self;
     self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
     [self.window addSubview:mapView];
@@ -239,8 +241,8 @@ static NSError *Interrupted(void) {
   XCTAssertEqual(self.pendingWhenFullyRendered, 0);
   XCTAssertEqual(compilesToFail, 0);
   XCTAssertEqual(pipelinesToFail, 0);
-  // Two that failed before the one that did not, for each.
-  XCTAssertGreaterThanOrEqual(delayedCompiles, 3);
+  // The fill's, and the mask's two that failed before the one that did not.
+  XCTAssertGreaterThanOrEqual(delayedCompiles, 4);
   XCTAssertGreaterThanOrEqual(delayedPipelines, 3);
   XCTAssertGreaterThan(self.finished.count, 0u);
   XCTAssertEqualObjects(self.finished, self.started);
