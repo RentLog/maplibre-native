@@ -166,34 +166,60 @@ UniqueShaderProgram Context::createProgram(shaders::BuiltIn shaderID,
         auto pending = std::make_shared<ShaderProgram::PendingFunctions>();
         pendingCompiles.push_back({shaderID, std::move(defineStr), pending});
         auto shader = std::make_unique<ShaderProgram>(name, backend, pending);
-        device->newLibrary(
-            nsSource,
-            options.get(),
-            MTL::NewLibraryCompletionHandlerFunction(
-                [pending,
-                 name = std::move(name),
-                 vertexName = std::string(vertexName),
-                 fragmentName = std::string(fragmentName)](MTL::Library* library, NS::Error* compileError) {
-                    const auto handlerPool = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
-                    if (library) {
-                        const auto function = [&](const std::string& functionName) {
-                            return NS::TransferPtr(
-                                library->newFunction(NS::String::string(functionName.c_str(), NS::UTF8StringEncoding)));
-                        };
-                        auto vertex = function(vertexName);
-                        auto fragment = fragmentName.empty() ? MTLFunctionPtr{} : function(fragmentName);
-                        if (vertex && (fragment || fragmentName.empty())) {
-                            pending->vertex = std::move(vertex);
-                            pending->fragment = std::move(fragment);
-                        }
+        // Tried again a few times, as Metal can fail for a reason of its own, such as an app put in the background.
+        struct Compile {
+            MTLDevicePtr device;
+            NS::SharedPtr<NS::String> source;
+            NS::SharedPtr<MTL::CompileOptions> options;
+            std::string name;
+            std::string vertexName;
+            std::string fragmentName;
+            std::shared_ptr<ShaderProgram::PendingFunctions> pending;
+
+            void start(int retries) const {
+                device->newLibrary(
+                    source.get(),
+                    options.get(),
+                    MTL::NewLibraryCompletionHandlerFunction(
+                        [compile = *this, retries](MTL::Library* library, NS::Error* compileError) {
+                            const auto handlerPool = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
+                            compile.finish(library, compileError, retries);
+                        }));
+            }
+
+            void finish(MTL::Library* library, NS::Error* compileError, int retries) const {
+                if (library) {
+                    const auto function = [&](const std::string& functionName) {
+                        return NS::TransferPtr(
+                            library->newFunction(NS::String::string(functionName.c_str(), NS::UTF8StringEncoding)));
+                    };
+                    auto vertex = function(vertexName);
+                    auto fragment = fragmentName.empty() ? MTLFunctionPtr{} : function(fragmentName);
+                    if (vertex && (fragment || fragmentName.empty())) {
+                        pending->vertex = std::move(vertex);
+                        pending->fragment = std::move(fragment);
                     }
-                    if (!pending->vertex) {
-                        const auto errPtr = compileError ? compileError->localizedDescription()->utf8String() : nullptr;
-                        Log::Error(Event::Shader,
-                                   name + " compile failed" + (errPtr ? ": " + std::string(errPtr) : std::string()));
+                }
+                if (!pending->vertex) {
+                    const auto errPtr = compileError ? compileError->localizedDescription()->utf8String() : nullptr;
+                    Log::Error(Event::Shader,
+                               name + " compile failed" + (errPtr ? ": " + std::string(errPtr) : std::string()));
+                    if (!library && retries > 0) {
+                        start(retries - 1);
+                        return;
                     }
-                    pending->ready.store(true, std::memory_order_release);
-                }));
+                }
+                pending->ready.store(true, std::memory_order_release);
+            }
+        };
+        Compile{device,
+                NS::RetainPtr(nsSource),
+                options,
+                std::move(name),
+                std::string(vertexName),
+                std::string(fragmentName),
+                std::move(pending)}
+            .start(ShaderProgram::asyncRetries);
         return shader;
     }
 

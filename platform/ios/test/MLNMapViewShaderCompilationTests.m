@@ -10,6 +10,12 @@ static NSInteger compilesOnMainThread;
 static NSInteger pendingCompiles;
 static NSInteger delayedCompiles;
 static NSInteger delayedPipelines;
+/// How many of the next compiles, and of the next pipelines, fail as an interrupted one does.
+static NSInteger compilesToFail;
+static NSInteger pipelinesToFail;
+/// Set while the engine's own asynchronous call is passed on, in which a driver may use its
+/// synchronous one.
+static BOOL passingOn;
 
 /// Replaces a method of the Metal device's class; the returned block puts the original back.
 static dispatch_block_t Replace(SEL selector, id (^replacement)(IMP original)) {
@@ -32,6 +38,10 @@ static void Delay(NSTimeInterval seconds, dispatch_block_t completion) {
                  });
 }
 
+static NSError *Interrupted(void) {
+  return [NSError errorWithDomain:MTLLibraryErrorDomain code:MTLLibraryErrorInternal userInfo:nil];
+}
+
 @interface MLNMapViewShaderCompilationTests : XCTestCase <MLNMapViewDelegate>
 @property (nonatomic) UIWindow *window;
 @property (nonatomic) XCTestExpectation *fullyRendered;
@@ -49,6 +59,8 @@ static void Delay(NSTimeInterval seconds, dispatch_block_t completion) {
 - (void)setUp {
   [super setUp];
   compilesOnMainThread = pendingCompiles = delayedCompiles = delayedPipelines = 0;
+  compilesToFail = pipelinesToFail = 0;
+  passingOn = NO;
   self.started = [NSCountedSet set];
   self.finished = [NSCountedSet set];
   self.restore = [NSMutableArray array];
@@ -56,7 +68,7 @@ static void Delay(NSTimeInterval seconds, dispatch_block_t completion) {
   SEL library = @selector(newLibraryWithSource:options:error:);
   [self.restore addObject:Replace(library, ^id(IMP original) {
                   return ^id(id device, NSString *source, id options, NSError **error) {
-                    if (NSThread.isMainThread) compilesOnMainThread++;
+                    if (NSThread.isMainThread && !passingOn) compilesOnMainThread++;
                     return ((id (*)(id, SEL, id, id, NSError **))original)(device, library, source,
                                                                            options, error);
                   };
@@ -65,7 +77,7 @@ static void Delay(NSTimeInterval seconds, dispatch_block_t completion) {
   [self.restore
       addObject:Replace(pipeline, ^id(IMP original) {
         return ^id(id device, id descriptor, NSError **error) {
-          if (NSThread.isMainThread) compilesOnMainThread++;
+          if (NSThread.isMainThread && !passingOn) compilesOnMainThread++;
           return ((id (*)(id, SEL, id, NSError **))original)(device, pipeline, descriptor, error);
         };
       })];
@@ -76,8 +88,15 @@ static void Delay(NSTimeInterval seconds, dispatch_block_t completion) {
           // The clipping mask comes last, so that it alone holds the map back.
           BOOL isMask = [source containsString:@"ClipUBO"];
           Delay(isMask ? 3 * CompileDelay : CompileDelay, ^{
+            if (compilesToFail > 0) {
+              compilesToFail--;
+              handler(nil, Interrupted());
+              return;
+            }
+            passingOn = YES;
             ((void (*)(id, SEL, id, id, id))original)(device, asyncLibrary, source, options,
                                                       handler);
+            passingOn = NO;
           });
         };
       })];
@@ -89,7 +108,14 @@ static void Delay(NSTimeInterval seconds, dispatch_block_t completion) {
           id held = [descriptor copy];
           delayedPipelines++;
           Delay(CompileDelay, ^{
+            if (pipelinesToFail > 0) {
+              pipelinesToFail--;
+              handler(nil, Interrupted());
+              return;
+            }
+            passingOn = YES;
             ((void (*)(id, SEL, id, id))original)(device, asyncPipeline, held, handler);
+            passingOn = NO;
           });
         };
       })];
@@ -190,6 +216,33 @@ static void Delay(NSTimeInterval seconds, dispatch_block_t completion) {
 
   XCTAssertEqual(compilesOnMainThread, 0);
   XCTAssertGreaterThanOrEqual(delayedCompiles, 3);
+  XCTAssertEqualObjects(self.finished, self.started);
+}
+
+/// A shader the observer hears of as compiled was tried again, and none of them is told as failed.
+- (void)testACompileOrAPipelineThatIsInterruptedIsTriedAgain {
+  compilesToFail = pipelinesToFail = 2;
+  self.fullyRendered = [self expectationWithDescription:@"fully rendered"];
+  self.fullyRendered.assertForOverFulfill = NO;
+  @autoreleasepool {
+    MLNMapView *mapView = [[MLNMapView alloc]
+        initWithFrame:UIScreen.mainScreen.bounds
+            styleJSON:@"{\"version\":8,\"sources\":{},\"layers\":[{\"id\":\"b\",\"type\":"
+                      @"\"background\",\"paint\":{\"background-color\":\"#ff0000\"}}]}"];
+    mapView.delegate = self;
+    self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    [self.window addSubview:mapView];
+    [self.window makeKeyAndVisible];
+    [self waitForExpectations:@[ self.fullyRendered ] timeout:60];
+    [mapView removeFromSuperview];
+  }
+  XCTAssertEqual(self.pendingWhenFullyRendered, 0);
+  XCTAssertEqual(compilesToFail, 0);
+  XCTAssertEqual(pipelinesToFail, 0);
+  // Two that failed before the one that did not, for each.
+  XCTAssertGreaterThanOrEqual(delayedCompiles, 3);
+  XCTAssertGreaterThanOrEqual(delayedPipelines, 3);
+  XCTAssertGreaterThan(self.finished.count, 0u);
   XCTAssertEqualObjects(self.finished, self.started);
 }
 

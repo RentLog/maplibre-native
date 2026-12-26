@@ -56,6 +56,9 @@ public:
         std::atomic<bool> ready{false};
     };
 
+    /// How many more times a library or a pipeline that failed off the render thread is tried.
+    static constexpr int asyncRetries = 2;
+
     ShaderProgram(std::string name,
                   RendererBackend& backend,
                   MTLFunctionPtr vertexFunction,

@@ -203,19 +203,39 @@ MTLRenderPipelineStatePtr ShaderProgram::getRenderPipelineState(const gfx::Rende
 
     if (async && reuseHash.has_value()) {
         auto pending = std::make_shared<PendingPipeline>();
-        device->newRenderPipelineState(
-            desc.get(),
-            MTL::NewRenderPipelineStateCompletionHandlerFunction(
-                [pending, name = shaderName](MTL::RenderPipelineState* state, NS::Error* error) {
-                    if (state) {
-                        pending->state = NS::RetainPtr(state);
-                    } else {
-                        const auto errPtr = error ? error->localizedDescription()->utf8String() : nullptr;
-                        Log::Error(Event::Shader,
-                                   name + " newRenderPipelineState failed" + (errPtr ? ": "s + errPtr : ""s));
+        // Tried again a few times, as a library is.
+        struct Build {
+            MTLDevicePtr device;
+            NS::SharedPtr<MTL::RenderPipelineDescriptor> descriptor;
+            std::string name;
+            std::shared_ptr<PendingPipeline> pending;
+
+            void start(int retries) const {
+                device->newRenderPipelineState(
+                    descriptor.get(),
+                    MTL::NewRenderPipelineStateCompletionHandlerFunction(
+                        [build = *this, retries](MTL::RenderPipelineState* state, NS::Error* error) {
+                            const auto handlerPool = NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
+                            build.finish(state, error, retries);
+                        }));
+            }
+
+            void finish(MTL::RenderPipelineState* state, NS::Error* error, int retries) const {
+                if (state) {
+                    pending->state = NS::RetainPtr(state);
+                } else {
+                    const auto errPtr = error ? error->localizedDescription()->utf8String() : nullptr;
+                    Log::Error(Event::Shader,
+                               name + " newRenderPipelineState failed" + (errPtr ? ": "s + errPtr : ""s));
+                    if (retries > 0) {
+                        start(retries - 1);
+                        return;
                     }
-                    pending->ready.store(true, std::memory_order_release);
-                }));
+                }
+                pending->ready.store(true, std::memory_order_release);
+            }
+        };
+        Build{device, desc, shaderName, pending}.start(asyncRetries);
         // Metal calls the handler before returning when the pipeline is in its cache.
         if (pending->ready.load(std::memory_order_acquire)) {
             renderPipelineStateCache[reuseHash.value()] = pending->state;
