@@ -6,6 +6,7 @@
 #include <mln/gfx/color_mode.hpp>
 #include <mln/gfx/texture2d.hpp>
 #include <mln/gfx/context.hpp>
+#include <mln/shaders/mtl/shader_program.hpp>
 #include <mln/mtl/buffer_resource.hpp>
 #include <mln/mtl/mtl_fwd.hpp>
 #include <mln/mtl/uniform_buffer.hpp>
@@ -175,6 +176,15 @@ private:
     const gfx::Renderable* stencilStateRenderable = nullptr;
 
     UniformBufferArray globalUniformBuffers;
+
+    /// Compiles whose result the observer has not been told, as it is only called on the render thread.
+    struct PendingCompile {
+        shaders::BuiltIn shaderID;
+        std::string defines;
+        std::shared_ptr<const ShaderProgram::PendingFunctions> functions;
+    };
+    std::vector<PendingCompile> pendingCompiles;
+    void reportFinishedCompiles();
 };
 
 } // namespace mtl

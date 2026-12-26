@@ -55,6 +55,7 @@ private:
     std::unique_ptr<RenderStaticData> staticData;
     gfx::DynamicTextureAtlasPtr dynamicTextureAtlas;
     bool styleLoaded = false;
+    bool asyncShaderCompilation = false;
 
     enum class RenderState {
         Never,
